@@ -3,6 +3,7 @@
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
 ![Tests](https://img.shields.io/badge/tests-28%20passed-brightgreen.svg)
+[![GitHub](https://img.shields.io/badge/GitHub-SearchT--zy%2Fxianyu--search-181717.svg)](https://github.com/SearchT-zy/xianyu-search)
 [![Changelog](https://img.shields.io/badge/CHANGELOG-0.2.0-orange.svg)](CHANGELOG.md)
 
 一个本地运行的闲鱼（goofish.com）数据抓取与分析工具集：输入一个关键词，就能拿到在售商品列表，并自动生成多维行情分析报告。既可以直接配合 AI Agent 使用（SKILL.md），也可以作为独立 CLI / Python 库用于**定制开发**。
