@@ -20,7 +20,12 @@ if __package__:
     from .analyze import describe, render_report
     from .common import (
         DEFAULT_DELAY_RANGE,
+        KEYWORD_COOLDOWN_SECONDS,
         MAX_PAGES,
+        MAX_ROWS,
+        MIN_DELAY_SECONDS,
+        MIN_PUNISH_BACKOFF_SECONDS,
+        MIN_ROWS,
         MIN_WATCH_INTERVAL_SECONDS,
         PUNISH_BACKOFF_SECONDS,
         ROWS_PER_PAGE,
@@ -35,6 +40,7 @@ if __package__:
         load_json,
         log,
         now_iso,
+        protect_file,
         raw_dir,
         results_dir,
         slugify,
@@ -47,6 +53,7 @@ if __package__:
     from .store import (
         connect,
         get_batch,
+        get_last_run_ts,
         item_history,
         latest_batch_id,
         list_batches,
@@ -60,7 +67,12 @@ else:
     from analyze import describe, render_report
     from common import (
         DEFAULT_DELAY_RANGE,
+        KEYWORD_COOLDOWN_SECONDS,
         MAX_PAGES,
+        MAX_ROWS,
+        MIN_DELAY_SECONDS,
+        MIN_PUNISH_BACKOFF_SECONDS,
+        MIN_ROWS,
         MIN_WATCH_INTERVAL_SECONDS,
         PUNISH_BACKOFF_SECONDS,
         ROWS_PER_PAGE,
@@ -75,6 +87,7 @@ else:
         load_json,
         log,
         now_iso,
+        protect_file,
         raw_dir,
         results_dir,
         slugify,
@@ -87,6 +100,7 @@ else:
     from store import (
         connect,
         get_batch,
+        get_last_run_ts,
         item_history,
         latest_batch_id,
         list_batches,
@@ -106,18 +120,54 @@ def _open_conn():
     return connect()
 
 
+def _clamp_rows(n: int) -> int:
+    """Hard-clamp --rows into [1, 100] (P1-4: audit floor/ceiling)."""
+    return max(MIN_ROWS, min(int(n), MAX_ROWS))
+
+
+def _enforce_keyword_cooldown(
+    conn, keyword: str, min_gap: float = KEYWORD_COOLDOWN_SECONDS,
+    now: float | None = None,
+) -> None:
+    """Refuse a same-keyword re-run inside the cooldown window (P1-4).
+
+    Raises XianyuError (CLI contract: stdout JSON {ok:false,...}, exit 2)
+    when batches.created_at for this keyword is younger than `min_gap`
+    seconds.  A keyword never crawled before passes.
+    """
+    last = get_last_run_ts(conn, keyword)
+    if last is None:
+        return
+    elapsed = (time.time() if now is None else now) - last
+    if elapsed < min_gap:
+        raise XianyuError(
+            f"关键词 {keyword!r} 冷却中：距上次抓取仅 {elapsed:.0f}s，"
+            f"同关键词最少间隔 {min_gap:.0f}s（10 分钟），请稍后再试"
+        )
+
+
 # ------------------------------------------------------------------ search
 
 def cmd_search(args: argparse.Namespace) -> int:
+    # Keyword cooldown first (P1-4): a same-keyword run younger than 600s is
+    # refused before touching credentials or the network.
+    conn = _open_conn()
+    try:
+        _enforce_keyword_cooldown(conn, args.keyword)
+    finally:
+        conn.close()
     state_path = Path(args.state) if args.state else default_state_path()
     cookies = load_cookies(state_path)  # raises NotLoggedInError with guidance
     sort_field, sort_value = resolve_sort(args.sort)
+    # P1-4: page delay may be relaxed upward but never below 2.0s.
     delay = (
-        max(0.5, args.delay_min if args.delay_min is not None else DEFAULT_DELAY_RANGE[0]),
-        max(0.5, args.delay_max if args.delay_max is not None else DEFAULT_DELAY_RANGE[1]),
+        max(MIN_DELAY_SECONDS, args.delay_min if args.delay_min is not None else DEFAULT_DELAY_RANGE[0]),
+        max(MIN_DELAY_SECONDS, args.delay_max if args.delay_max is not None else DEFAULT_DELAY_RANGE[1]),
     )
     if delay[1] < delay[0]:
         delay = (delay[1], delay[0])
+    punish_backoff = max(MIN_PUNISH_BACKOFF_SECONDS, args.punish_backoff)
+    rows = _clamp_rows(args.rows)
 
     if args.dump_raw:
         slug = slugify(args.keyword)
@@ -134,14 +184,14 @@ def cmd_search(args: argparse.Namespace) -> int:
             client,
             args.keyword,
             args.pages,
-            rows=args.rows,
+            rows=rows,
             min_price=args.min_price,
             max_price=args.max_price,
             location=args.location,
             sort_field=sort_field,
             sort_value=sort_value,
             delay=delay,
-            punish_backoff=args.punish_backoff,
+            punish_backoff=punish_backoff,
             on_raw=on_raw,
             quiet=args.quiet,
         )
@@ -259,6 +309,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     report = render_report(keyword, items, meta=meta, bins=args.bins, prev_stats=prev_stats)
     out_path = Path(args.out) if args.out else results_dir() / f"report_{slugify(keyword)}_{timestamp_slug()}.md"
     out_path.write_text(report, encoding="utf-8")
+    protect_file(out_path)  # reports embed crawled data: keep them user-private
 
     if args.json:
         emit_json({"ok": True, "keyword": keyword, "report_path": str(out_path), "count": len(items)})
@@ -457,7 +508,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
                 client,
                 args.keyword,
                 args.pages,
-                rows=args.rows,
+                rows=_clamp_rows(args.rows),
                 min_price=args.min_price,
                 max_price=args.max_price,
                 location=args.location,

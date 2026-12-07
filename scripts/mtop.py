@@ -23,6 +23,7 @@ if __package__:
     from .common import (
         API_BASE,
         APP_KEY,
+        SEARCH_API,
         USER_AGENT,
         XIANYU_HOME,
         ParseError,
@@ -30,11 +31,13 @@ if __package__:
         SessionExpiredError,
         TokenError,
         XianyuError,
+        log,
     )
 else:
     from common import (
         API_BASE,
         APP_KEY,
+        SEARCH_API,
         USER_AGENT,
         XIANYU_HOME,
         ParseError,
@@ -42,7 +45,30 @@ else:
         SessionExpiredError,
         TokenError,
         XianyuError,
+        log,
     )
+
+# Read-only allowlist: this fork only ever calls the search API.  Anything
+# else (item detail, chat, trade endpoints…) is refused at the client, so
+# "read-only search" is a code invariant, not a documentation convention.
+ALLOWED_APIS: frozenset[str] = frozenset({SEARCH_API})
+
+
+def _safe_cookie_domain(domain: str | None) -> str | None:
+    """Return a goofish.com-scoped cookie domain, or None to drop the cookie.
+
+    Hardening (P1-1): a cookie stored without a domain is host-agnostic in
+    httpx and leaks to *any* host on a cross-site redirect.  Empty/missing
+    domains are therefore normalized to ".goofish.com" (matching the import
+    behaviour in login.py), and any domain outside the goofish.com suffix
+    allowlist is rejected outright.
+    """
+    d = (domain or "").strip().lower().lstrip(".")
+    if not d:
+        return ".goofish.com"
+    if d == "goofish.com" or d.endswith(".goofish.com"):
+        return "." + d
+    return None
 
 
 def mtop_sign(token: str, t: str, app_key: str, data: str) -> str:
@@ -54,16 +80,25 @@ class MtopClient:
 
     def __init__(self, cookies: list[dict[str, str]], timeout: float = 20.0):
         jar = httpx.Cookies()
+        dropped = 0
         for c in cookies:
             # Keep domain/path so a refreshed _m_h5_tk replaces the old
             # cookie instead of coexisting with it (which would raise
-            # httpx.CookieConflict on the next request).
+            # httpx.CookieConflict on the next request).  Domains are
+            # normalized to the goofish.com scope; off-site cookies are
+            # dropped, never silently accepted.
+            domain = _safe_cookie_domain(c.get("domain"))
+            if domain is None:
+                dropped += 1
+                continue
             jar.set(
                 c.get("name", ""),
                 c.get("value", ""),
-                domain=c.get("domain") or "",
+                domain=domain,
                 path=c.get("path") or "/",
             )
+        if dropped:
+            log(f"已丢弃 {dropped} 个 domain 不在 goofish.com 白名单内的 cookie")
         self._client = httpx.Client(
             base_url=API_BASE,
             cookies=jar,
@@ -75,7 +110,10 @@ class MtopClient:
                 "accept": "application/json, text/plain, */*",
             },
             timeout=timeout,
-            follow_redirects=True,
+            # The mtop API never legitimately redirects; following 3xx would
+            # hand login cookies to a redirect target.  A 3xx is treated as
+            # risk control and aborts the run.
+            follow_redirects=False,
         )
 
     def close(self) -> None:
@@ -104,7 +142,15 @@ class MtopClient:
         version: str = "1.0",
         max_token_retries: int = 2,
     ) -> dict[str, Any]:
-        """Send one mtop request and return the response `data` object."""
+        """Send one mtop request and return the response `data` object.
+
+        Hardening (P1-3): only APIs in ALLOWED_APIS (read-only search) may be
+        called; anything else raises PermissionError before any I/O.
+        """
+        if api not in ALLOWED_APIS:
+            raise PermissionError(
+                f"接口 {api!r} 不在只读白名单内（允许：{sorted(ALLOWED_APIS)}）"
+            )
         data_str = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
         last_ret = ""
         for _ in range(max_token_retries + 1):
@@ -125,6 +171,14 @@ class MtopClient:
             resp = self._client.post(
                 f"/h5/{api}/{version}/", params=params, data={"data": data_str}
             )
+            if 300 <= resp.status_code < 400:
+                # Legitimate mtop search responses are always 200 JSON.  A
+                # redirect (with redirects disabled) is abnormal/risk-control
+                # behaviour: stop and let the upper layer treat it as punished.
+                raise RateLimitedError(
+                    f"接口返回重定向（HTTP {resp.status_code} → "
+                    f"{resp.headers.get('location', '?')}），按风控中断"
+                )
             try:
                 body = resp.json()
             except Exception:

@@ -2,13 +2,13 @@
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
-![Tests](https://img.shields.io/badge/tests-28%20passed-brightgreen.svg)
+![Tests](https://img.shields.io/badge/tests-58%20passed-brightgreen.svg)
 [![GitHub](https://img.shields.io/badge/GitHub-SearchT--zy%2Fxianyu--search-181717.svg)](https://github.com/SearchT-zy/xianyu-search)
 [![Changelog](https://img.shields.io/badge/CHANGELOG-0.2.0-orange.svg)](CHANGELOG.md)
 
 一个本地运行的闲鱼（goofish.com）数据抓取与分析工具集：输入一个关键词，就能拿到在售商品列表，并自动生成多维行情分析报告。既可以直接配合 AI Agent 使用（SKILL.md），也可以作为独立 CLI / Python 库用于**定制开发**。
 
-> 🖥️ 配套的**对话式网页版**是独立项目 `xianyu-web`（自带完整抓取代码、独立 venv 运行），支持配置大模型 API Key（DeepSeek/OpenAI 兼容）做智能意图解析和 AI 解读报告，两个项目共享同一登录态和数据库。
+> 🔒 本 fork 为加固版：接口只读白名单、cookie 域白名单、禁跟随重定向、参数硬钳制、产物文件 0600/目录 0700、同关键词 600s 冷却。部署约束见 `SKILL.md`「部署红线」。
 
 ## 功能一览
 
@@ -27,9 +27,9 @@
 ## 快速开始
 
 ```powershell
-# 1. 准备环境（一次）
+# 1. 准备环境（一次；由运维执行，agent 禁止自行 pip/playwright install）
 python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pip install -r requirements.lock
 .venv\Scripts\python -m playwright install chromium    # 本机有 Chrome 可跳过
 scripts\xianyu.cmd doctor
 
@@ -46,13 +46,12 @@ scripts\xianyu.cmd analyze "iPhone 15 Pro"
 
 macOS/Linux 把 `.venv\Scripts\python` 换成 `.venv/bin/python`，`scripts\xianyu.cmd` 换成 `scripts/xianyu.sh`。
 
-> 国内网络：pip 加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`；Playwright 浏览器下载慢先设
-> `$env:PLAYWRIGHT_DOWNLOAD_HOST="https://cdn.npmmirror.com/binaries/playwright"`。
+### pip 安装方式（可选，运维/人类用户）
 
-### pip 安装方式（可选）
+> 本节面向人类用户；Agent 禁止执行任何 `pip install`（见 SKILL.md「部署红线」）。
 
 ```powershell
-pip install -e .        # 装完后直接使用 xianyu 命令
+pip install -e .        # 装完后直接使用 xianyu 命令（依赖按 pyproject 精确 pin）
 xianyu doctor
 xianyu search "猫别墅" --pages 3
 xianyu analyze "猫别墅"
@@ -117,7 +116,7 @@ with MtopClient(cookies) as client:
 | 排序方式 | `spider.py` 的 `SORT_MAP` |
 | 数据目录 | 环境变量 `XIANYU_DATA_DIR` |
 | 风险/捡漏判定阈值 | `analyze.py` 的 `risk_flags()` / `deal_candidates()` |
-| 抓取节奏 | `search --delay-min/--delay-max/--punish-backoff` |
+| 抓取节奏 | `search --delay-min/--delay-max/--punish-backoff`（下限由代码硬钳制：2.0s / 30s） |
 
 ## 原理
 
@@ -133,7 +132,7 @@ xianyu-search/
 ├── scripts/               CLI 与核心模块（mtop/parser/spider/login/store/analyze/export）
 ├── references/            api_reference.md（CLI 契约）· data_schema.md（字段与扩展点）
 ├── docs/                  ARCHITECTURE.md（数据流与模块地图）
-├── tests/                 28 个离线单测
+├── tests/                 58 个离线单测
 ├── evals/                 skill 触发评测用例
 ├── pyproject.toml         pip 安装与 xianyu 命令入口
 ├── CHANGELOG.md           版本历史

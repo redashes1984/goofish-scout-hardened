@@ -41,23 +41,25 @@
 
 ```text
 keyword            必填
---pages, -p N      页数，默认 3，上限 50
---rows N           每页条数，默认 30
+--pages, -p N      页数，默认 3，上限 20
+--rows N           每页条数，默认 30，钳制 1–100
 --min-price X      最低价（含边界，本地过滤）
 --max-price Y      最高价（含边界，本地过滤）
 --location S       地区子串（本地过滤）
 --sort NAME        default | time | price-asc | price-desc（提示性排序）
---state PATH       登录态路径（默认同 login）
---delay-min A      页间随机延迟下界（默认 2.0s）
---delay-max B      页间随机延迟上界（默认 5.0s）
---punish-backoff S 风控退避秒数（默认 60）
+--state PATH       登录态路径（默认同 login；禁止指向数据目录外）
+--delay-min A      页间随机延迟下界（默认 2.0s，代码钳制最小 2.0s）
+--delay-max B      页间随机延迟上界（默认 5.0s，代码钳制最小 2.0s）
+--punish-backoff S 风控退避秒数（默认 60，代码钳制最小 30）
 --dump-raw         每页原始响应写入 数据目录/raw/
---no-store         不入 SQLite，只写结果 JSON
+--no-store         不入 SQLite，只写结果 JSON（注意：冷却判定基于已入库批次）
 --note TEXT        批次备注
---out PATH         结果 JSON 路径（默认 数据目录/results/<批次>.json）
+--out PATH         结果 JSON 路径（默认 数据目录/results/<批次>.json；部署红线要求限数据目录内）
 --json             stdout 输出机器可读 JSON
 --quiet            减少 stderr 日志
 ```
+
+同关键词冷却（代码强制）：该关键词距上次入库不足 600 秒时，`search` 拒绝执行——stdout 输出 `{"ok": false, "error": "关键词 … 冷却中…", "error_type": "XianyuError"}`，退出码 `2`。
 
 结果 JSON 结构：
 
@@ -172,7 +174,10 @@ keyword            必填
 |---|---|---|
 | `NotLoggedInError` | 缺登录态 | login |
 | `SessionExpiredError` | 登录失效 | 重新 login |
-| `RateLimitedError` | 风控/滑块 | 停止，冷却 ≥30 分钟 |
+| `RateLimitedError` | 风控/滑块/接口 3xx 重定向 | 停止，冷却 ≥30 分钟 |
 | `TokenError` | mtop 签名 token 异常 | 重新 login |
 | `ParseError` | 响应结构变化 | --dump-raw 排查，修 parser.py |
-| `XianyuError` | 其他接口/业务错误 | 按 message 处理 |
+| `XianyuError` | 其他接口/业务错误（含同关键词冷却拒绝） | 按 message 处理 |
+
+库层安全约束（非 CLI 契约）：`MtopClient.request` 只接受 `ALLOWED_APIS`
+白名单接口，越界抛 `PermissionError`；非 goofish.com 域 cookie 装载时丢弃。

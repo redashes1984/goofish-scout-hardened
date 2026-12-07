@@ -30,7 +30,7 @@ def card(
     fish_tags=None,
     want_num=0,
     publish_time="1783421732000",
-    seller_id="SELLER_1",
+    seller_id="456789",
 ):
     if price is None:
         price = [{"text": "¥"}, {"text": "2899"}]
@@ -81,7 +81,7 @@ class TestParser(unittest.TestCase):
         self.assertEqual(it.want_num, 8)
         self.assertEqual(it.publish_time, "2026-07-07")
         self.assertEqual(it.url, "https://www.goofish.com/item?id=123")
-        self.assertEqual(it.seller_url, "https://www.goofish.com/user?userId=SELLER_1")
+        self.assertEqual(it.seller_url, "https://www.goofish.com/user?userId=456789")
         self.assertEqual(it.pic_url, "https://img.alicdn.com/a.jpg")
 
     def test_price_fallback_to_segments(self):

@@ -116,12 +116,12 @@ def run_checks() -> dict:
     elif not checks[1]["ok"] or not checks[2]["ok"]:
         code, msg = (
             "install-dependencies",
-            "pip install -r requirements.txt",
+            "环境未就绪：由运维按 requirements.lock 预装依赖（agent 禁止自行 pip install）",
         )
     elif not checks[3]["ok"]:
         code, msg = (
             "install-browser",
-            "运行 python -m playwright install chromium（或安装 Chrome）",
+            "环境未就绪：由运维安装浏览器（playwright install chromium 或 Chrome）；无浏览器环境可用 login --cookie-stdin",
         )
     elif not checks[4]["ok"]:
         code, msg = "fix-data-dir", "检查数据目录权限"

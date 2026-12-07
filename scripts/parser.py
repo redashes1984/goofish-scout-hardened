@@ -17,6 +17,7 @@ else:
     from common import Item, ParseError
 
 _WANT_RE = re.compile(r"([\d.]+)\s*(万?)\s*人想要")
+_ID_RE = re.compile(r"[0-9]+")
 _WEAR_RE = re.compile(
     r"痕迹|划痕|磕碰|掉漆|磨损|瑕疵|成新|\d+\s*新|使用感|成色|起球|发黄|轻微使用|明显使用"
 )
@@ -119,41 +120,62 @@ def _normalize_pic(url: Any) -> str | None:
     return url
 
 
+def _require_numeric_id(value: Any, field: str) -> str:
+    """Whitelist-check an id-like field: digits only, else ValueError.
+
+    item_id/seller_id are interpolated into goofish URLs that end up in CSV,
+    JSON and Markdown outputs; a card carrying a non-numeric id is malformed
+    (or hostile) and must be skipped, not sanitized downstream.
+    """
+    s = str(value)
+    if not _ID_RE.fullmatch(s):
+        raise ValueError(f"{field} 不是纯数字 ID：{s[:60]!r}")
+    return s
+
+
 def item_from_card(card: dict[str, Any]) -> Item | None:
-    """Extract one Item from a resultList card; None when unusable."""
+    """Extract one Item from a resultList card; None when unusable.
+
+    Hardening (P1-2): item_id and seller_id are validated against ^[0-9]+$;
+    a ValueError raised by validation is caught here so the card is skipped
+    exactly like an ad/broken card (counted into `skipped`).
+    """
     try:
         main = card["data"]["item"]["main"]
-    except (KeyError, TypeError):
+        ex = main.get("exContent") or {}
+        args = (main.get("clickParam") or {}).get("args") or {}
+        item_id = args.get("item_id") or args.get("id") or ex.get("itemId")
+        price = _to_float(args.get("displayPrice") or args.get("price"))
+        if price is None:
+            price = parse_price(ex.get("price"))
+        if not item_id or price is None:
+            return None
+        item_id = _require_numeric_id(item_id, "item_id")
+        seller_id = args.get("seller_id")
+        if seller_id:
+            seller_id = _require_numeric_id(seller_id, "seller_id")
+        has_new, free_ship, credit = parse_tag(args.get("tag"))
+        tag_texts = _fish_tag_texts(ex)
+        want = _want_from_texts(tag_texts)
+        if want is None:
+            want = _to_int(args.get("wantNum"))
+        return Item(
+            item_id=item_id,
+            title=(ex.get("title") or "").strip(),
+            price=price,
+            area=ex.get("area"),
+            seller=ex.get("userNickName"),
+            pic_url=_normalize_pic(ex.get("picUrl")),
+            seller_id=str(seller_id) if seller_id else None,
+            credit_level=credit,
+            condition=parse_condition(tag_texts, has_new),
+            free_ship=free_ship,
+            publish_time=_publish_date(args.get("publishTime")),
+            want_num=want,
+            tags=[t for t in tag_texts if t][:20],
+        )
+    except (KeyError, TypeError, ValueError):
         return None
-    ex = main.get("exContent") or {}
-    args = (main.get("clickParam") or {}).get("args") or {}
-    item_id = args.get("item_id") or args.get("id") or ex.get("itemId")
-    price = _to_float(args.get("displayPrice") or args.get("price"))
-    if price is None:
-        price = parse_price(ex.get("price"))
-    if not item_id or price is None:
-        return None
-    has_new, free_ship, credit = parse_tag(args.get("tag"))
-    tag_texts = _fish_tag_texts(ex)
-    want = _want_from_texts(tag_texts)
-    if want is None:
-        want = _to_int(args.get("wantNum"))
-    seller_id = args.get("seller_id")
-    return Item(
-        item_id=str(item_id),
-        title=(ex.get("title") or "").strip(),
-        price=price,
-        area=ex.get("area"),
-        seller=ex.get("userNickName"),
-        pic_url=_normalize_pic(ex.get("picUrl")),
-        seller_id=str(seller_id) if seller_id else None,
-        credit_level=credit,
-        condition=parse_condition(tag_texts, has_new),
-        free_ship=free_ship,
-        publish_time=_publish_date(args.get("publishTime")),
-        want_num=want,
-        tags=[t for t in tag_texts if t][:20],
-    )
 
 
 def parse_search_response(data: dict[str, Any]) -> tuple[list[Item], int]:

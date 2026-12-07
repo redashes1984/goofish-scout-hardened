@@ -64,17 +64,13 @@ data.resultList[]
 | 捡漏判定 | `scripts/analyze.py::deal_candidates` | 评分权重 |
 | 报告结构 | `scripts/analyze.py::render_report` | Markdown 各节 |
 | 导出列 | `scripts/export.py::CSV_COLUMNS` | CSV 明细列 |
-| mtop 客户端 | `scripts/mtop.py::MtopClient` | 可复用于其他 mtop 接口（详情页等） |
 | 数据目录 | 环境变量 `XIANYU_DATA_DIR` | 默认 `~/.xianyu-data` |
 
-## 扩展示例：新增一个详情接口
+## mtop 客户端：只读白名单（不可扩展）
 
-```python
-from mtop import MtopClient
-from login import load_cookies
-
-with MtopClient(load_cookies("~/.xianyu-data/storage_state.json")) as c:
-    data = c.request("mtop.taobao.idle.item.detail", {"itemId": "7412..."})
-```
-
-签名、token 刷新、风控识别都已由 `MtopClient` 处理；新接口只要沿用同一 appKey 与请求封装即可。
+`MtopClient.request()` 只允许调用 `ALLOWED_APIS` 白名单内的接口（当前仅
+`mtop.taobao.idlemtopsearch.pc.search` 搜索接口）；调用白名单外接口
+（如 `mtop.taobao.idle.item.detail`）会抛出 `PermissionError`，这是加固版
+的强制约束。商品详情等扩展需求请使用公开 CLI（`search` / `analyze` /
+`trend` / `history` / `export`）与落盘的结果 JSON，不要绕过客户端调用
+其他接口。

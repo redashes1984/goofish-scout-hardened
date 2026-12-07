@@ -1,0 +1,8 @@
+# Exact runtime dependency lock for the hardened xianyu-search fork.
+# Generated from the audited test environment (pip freeze), Python 3.13:
+#   pip freeze | grep -iE '^(httpx|playwright)=='
+# Install with:  python -m pip install -r requirements.lock
+# The agent must NOT run pip install / playwright install itself —
+# see SKILL.md「部署红线」; environment provisioning is an ops responsibility.
+httpx==0.28.1
+playwright==1.61.0

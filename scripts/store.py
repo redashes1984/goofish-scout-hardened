@@ -9,13 +9,14 @@ Schema summary:
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
 if __package__:
-    from .common import Item, XianyuError, db_path, now_iso
+    from .common import Item, XianyuError, db_path, now_iso, protect_file
 else:
-    from common import Item, XianyuError, db_path, now_iso
+    from common import Item, XianyuError, db_path, now_iso, protect_file
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
@@ -66,7 +67,32 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    # Crawled data inherits the private-dir policy: the DB is chmod 600 on
+    # every connect (idempotent), closing any window where a fresh file is
+    # world-readable under the default umask.
+    protect_file(path)
     return conn
+
+
+def get_last_run_ts(conn: sqlite3.Connection, keyword: str) -> float | None:
+    """Unix epoch seconds of the newest batch for `keyword`; None if none.
+
+    Backs the CLI keyword cooldown (P1-4): `batches.created_at` is written by
+    now_iso() as a timezone-aware ISO-8601 string, converted here to epoch.
+    Unparseable rows are treated as "no history" (fail-open on data hygiene,
+    fail-closed is the caller's job).
+    """
+    row = conn.execute(
+        "SELECT created_at FROM batches WHERE keyword=? "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (keyword,),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        return datetime.fromisoformat(row["created_at"]).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def save_batch(

@@ -39,10 +39,15 @@ LOGIN_COOKIE = "unb"
 
 ROWS_PER_PAGE = 30
 DEFAULT_PAGES = 3
-MAX_PAGES = 50
+MAX_PAGES = 20
 DEFAULT_DELAY_RANGE = (2.0, 5.0)
+MIN_DELAY_SECONDS = 2.0
+MIN_PUNISH_BACKOFF_SECONDS = 30.0
+MIN_ROWS = 1
+MAX_ROWS = 100
 PUNISH_BACKOFF_SECONDS = 60.0
 MIN_WATCH_INTERVAL_SECONDS = 1800
+KEYWORD_COOLDOWN_SECONDS = 600
 
 
 class XianyuError(Exception):
@@ -69,10 +74,27 @@ class ParseError(XianyuError):
     """A response could not be parsed (site layout may have changed)."""
 
 
+def ensure_private_dir(p: Path) -> Path:
+    """Create a directory with mode 0700; tighten the mode if it exists.
+
+    Best-effort and idempotent: on read-only filesystems or platforms that
+    ignore POSIX modes the errors are swallowed, so the CLI keeps working
+    while every writable deployment ends up private to the current user.
+    """
+    try:
+        p.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError:
+        pass
+    try:
+        os.chmod(p, 0o700)
+    except OSError:
+        pass
+    return p
+
+
 def data_dir() -> Path:
     root = Path(os.environ.get("XIANYU_DATA_DIR") or (Path.home() / ".xianyu-data"))
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+    return ensure_private_dir(root)
 
 
 def default_state_path() -> Path:
@@ -84,15 +106,11 @@ def db_path() -> Path:
 
 
 def results_dir() -> Path:
-    p = data_dir() / "results"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    return ensure_private_dir(data_dir() / "results")
 
 
 def raw_dir() -> Path:
-    p = data_dir() / "raw"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    return ensure_private_dir(data_dir() / "raw")
 
 
 def load_json(path: Path | str) -> Any:
@@ -101,11 +119,28 @@ def load_json(path: Path | str) -> Any:
 
 
 def dump_json_atomic(path: Path | str, obj: Any) -> None:
+    """Atomically write JSON with 0600 permissions from the moment of creation.
+
+    The temp file is created via os.open(..., 0o600) so there is no window
+    where it is group/world-readable (P1-6), and the final file is protected
+    after the rename so every JSON on-disk export inherits the permission.
+    """
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(path.parent)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    payload = json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    protect_file(path)
 
 
 def now_iso() -> str:

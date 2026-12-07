@@ -201,10 +201,24 @@ def deal_candidates(
 
 # ------------------------------------------------------------ report text
 
+# Markdown meta characters neutralized in _table cells (P1-2).  Seller-owned
+# text (titles, nicknames, areas) is untrusted: an escaped cell can no longer
+# forge a clickable [text](url) link, an image, inline code, raw HTML, a
+# code-span breaker (``) or a link-embedding ( ! ) construct in the report.
+_MD_ESCAPE_RE = re.compile(r"([\\`\[\]()!<>|])")
+
+
+def escape_md(text: str) -> str:
+    """Backslash-escape Markdown meta characters in untrusted text."""
+    return _MD_ESCAPE_RE.sub(r"\\\1", str(text))
+
+
 def _table(headers: list[str], rows: list[list[str]]) -> str:
-    lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    lines = ["| " + " | ".join(escape_md(h) for h in headers) + " |", "|" + "---|" * len(headers)]
     for row in rows:
-        cells = [str(c).replace("|", "\\|").replace("\n", " ") for c in row]
+        cells = [
+            escape_md(c).replace("\n", " ").replace("\r", " ") for c in row
+        ]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
@@ -400,7 +414,10 @@ def render_report(
                 credit_bucket(it.credit_level),
                 it.condition or "-",
                 str(it.want_num or 0),
-                f"[查看]({it.url})",
+                # Plain-text URL: a Markdown link built from item data (even a
+                # goofish one) is renderer attack surface; item_id is
+                # digit-whitelisted in parser.py so the URL itself is safe.
+                it.url,
             ]
             for it in deals
         ]))
@@ -451,7 +468,7 @@ def render_report(
         if wanted:
             hot = wanted[0]
             bullets.append(
-                f"热度最高的商品是「{hot.title[:30]}」（{hot.want_num} 人想要），需求集中，可能更容易成交。"
+                f"热度最高的商品是「{escape_md(hot.title[:30])}」（{hot.want_num} 人想要），需求集中，可能更容易成交。"
             )
         bullets.append(
             "数据来自本次真实抓取，仅反映当前在售列表；成色、保修、真伪等信息请以商品页和卖家沟通为准，"
