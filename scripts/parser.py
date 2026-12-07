@@ -120,25 +120,28 @@ def _normalize_pic(url: Any) -> str | None:
     return url
 
 
-def _require_numeric_id(value: Any, field: str) -> str:
-    """Whitelist-check an id-like field: digits only, else ValueError.
+_SELLER_ID_RE = re.compile(r"[0-9A-Za-z+/=]{1,64}")
 
-    item_id/seller_id are interpolated into goofish URLs that end up in CSV,
-    JSON and Markdown outputs; a card carrying a non-numeric id is malformed
-    (or hostile) and must be skipped, not sanitized downstream.
+
+def _clean_seller_id(value: Any) -> str | None:
+    """Sanitize seller_id: numeric ids and Xianyu's encrypted (base64) form
+    pass; anything with injection-capable characters becomes None.
+
+    seller_id is a display/aggregate field, not a URL component — a bad
+    value drops the field, never the card (item_id keeps strict handling).
     """
-    s = str(value)
-    if not _ID_RE.fullmatch(s):
-        raise ValueError(f"{field} 不是纯数字 ID：{s[:60]!r}")
-    return s
+    s = str(value).strip()
+    return s if _SELLER_ID_RE.fullmatch(s) else None
 
 
 def item_from_card(card: dict[str, Any]) -> Item | None:
     """Extract one Item from a resultList card; None when unusable.
 
-    Hardening (P1-2): item_id and seller_id are validated against ^[0-9]+$;
-    a ValueError raised by validation is caught here so the card is skipped
-    exactly like an ad/broken card (counted into `skipped`).
+    Hardening (P1-2, live-data revision 2026-12-07): item_id is the URL
+    component and record key — strict ^[0-9]+$; a card failing it is
+    skipped. seller_id ships in Xianyu's encrypted (base64) form since
+    late 2026 and is display-only — sanitized via _clean_seller_id, and
+    a bad value drops the field, not the card.
     """
     try:
         main = card["data"]["item"]["main"]
@@ -150,10 +153,11 @@ def item_from_card(card: dict[str, Any]) -> Item | None:
             price = parse_price(ex.get("price"))
         if not item_id or price is None:
             return None
-        item_id = _require_numeric_id(item_id, "item_id")
-        seller_id = args.get("seller_id")
-        if seller_id:
-            seller_id = _require_numeric_id(seller_id, "seller_id")
+        item_id = str(item_id)
+        if not _ID_RE.fullmatch(item_id):
+            return None
+        raw_seller = args.get("seller_id")
+        seller_id = _clean_seller_id(raw_seller) if raw_seller else None
         has_new, free_ship, credit = parse_tag(args.get("tag"))
         tag_texts = _fish_tag_texts(ex)
         want = _want_from_texts(tag_texts)

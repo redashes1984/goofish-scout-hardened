@@ -222,9 +222,20 @@ class TestParserIdWhitelist(unittest.TestCase):
         self.assertIsNone(item_from_card(card(item_id="https://evil/")))
         self.assertIsNone(item_from_card(card(item_id="123<script>")))
 
-    def test_non_numeric_seller_id_dropped(self):
-        self.assertIsNone(item_from_card(card(seller_id="SELLER_1")))
-        self.assertIsNone(item_from_card(card(seller_id="42]x")))
+    def test_encrypted_seller_id_keeps_card(self):
+        # Xianyu ships base64 seller ids (live data, 2026-12): field is
+        # display-only, whitelisted charset, card must survive.
+        it = item_from_card(card(seller_id="PkzrvcvE47C0tWS0MoeLyw=="))
+        self.assertIsNotNone(it)
+        self.assertEqual(it.seller_id, "PkzrvcvE47C0tWS0MoeLyw==")
+
+    def test_malicious_seller_id_neutralized_keeps_card(self):
+        # Injection-capable seller ids sanitize to None (field dropped,
+        # card kept) — the URL/render surface never sees them.
+        for bad in ("SELLER_1", "42]x", 'a" onload="x', "1&userId=999", "中/文"):
+            it = item_from_card(card(seller_id=bad))
+            self.assertIsNotNone(it, f"card {bad!r} must be kept")
+            self.assertIsNone(it.seller_id, f"seller_id {bad!r} must be None")
 
     def test_numeric_ids_pass(self):
         it = item_from_card(card(item_id="741257733114", seller_id="123456"))
