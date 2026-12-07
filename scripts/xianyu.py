@@ -13,12 +13,17 @@ import dataclasses
 import json
 import sys
 import time
+from datetime import date
 from pathlib import Path
+from statistics import median
 
 if __package__:
     from . import doctor as doctor_mod
     from . import login as login_mod
-    from .analyze import describe, escape_md, render_report
+    from .analyze import (
+        describe, escape_md, key_tokens, market_split, render_compare,
+        render_report, spec_summary,
+    )
     from .common import (
         DEFAULT_DELAY_RANGE,
         KEYWORD_COOLDOWN_SECONDS,
@@ -66,7 +71,10 @@ if __package__:
 else:
     import doctor as doctor_mod
     import login as login_mod
-    from analyze import describe, escape_md, render_report
+    from analyze import (
+        describe, escape_md, key_tokens, market_split, render_compare,
+        render_report, spec_summary,
+    )
     from common import (
         DEFAULT_DELAY_RANGE,
         KEYWORD_COOLDOWN_SECONDS,
@@ -342,6 +350,65 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     else:
         print(report)
         print(f"\n> 报告已保存：{out_path}")
+    return 0
+
+
+# ------------------------------------------------------------------ compare
+
+FAMILIES_PATH = Path(__file__).resolve().parents[1] / "data" / "families.json"
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    """Chip-family cross-generation market: fetch per model, split pools, rank value."""
+    fams = json.loads(FAMILIES_PATH.read_text(encoding="utf-8"))
+    fam = fams.get(args.family)
+    if fam is None:
+        raise XianyuError(f"家族 {args.family!r} 不存在，可选：{'、'.join(fams)}")
+    rows: list[dict] = []
+    for gen in fam["generations"]:
+        for model in gen["models"]:
+            conn = _open_conn()
+            try:
+                batch_id = latest_batch_id(conn, model)
+                age_days = None
+                if batch_id:
+                    batch = get_batch(conn, batch_id)
+                    created = (batch or {}).get("created_at", "")[:10]
+                    if batch and batch.get("item_count"):
+                        age_days = (date.today() - date.fromisoformat(created)).days if created else None
+                if batch_id is None or age_days is None or age_days > args.max_age:
+                    conn.close()
+                    conn = None
+                    print(f"[采集] {model}（{gen['gen']}）", file=sys.stderr)
+                    cmd_search(argparse.Namespace(
+                        keyword=model, pages=args.pages, rows=ROWS_PER_PAGE,
+                        min_price=None, max_price=None, location=None,
+                        sort="default", state=args.state,
+                        delay_min=None, delay_max=None,
+                        punish_backoff=PUNISH_BACKOFF_SECONDS,
+                        dump_raw=False, no_store=False,
+                        note=f"compare:{args.family}", out=None,
+                        json=False, quiet=True))
+                    time.sleep(args.gap)
+                    conn = _open_conn()
+                    batch_id = latest_batch_id(conn, model)
+                rows_data = (load_items(conn, batch_id=batch_id,
+                                        min_price=args.min_price,
+                                        max_price=args.max_price)
+                             if batch_id else [])
+            finally:
+                if conn is not None:
+                    conn.close()
+            items = _items_from_dicts(rows_data)
+            sp = market_split(items, tokens=key_tokens(model))
+            prices = [it.price for it in sp["genuine"] if it.price]
+            rows.append({
+                "gen": gen["gen"], "score": gen["score"], "model": model,
+                "count": len(prices), "thin": sp["thin"] or len(prices) < 10,
+                "median": median(prices) if prices else None,
+                "specs": spec_summary(sp["genuine"]),
+            })
+    print(render_compare(fam["label"], rows))
     return 0
 
 
@@ -637,6 +704,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.add_argument("--quiet", action="store_true")
 
+    p = sub.add_parser("compare", help="芯片家族跨代性价比矩阵（自动补采各代表型号）")
+    p.add_argument("family", help=f"家族 id，见 {FAMILIES_PATH.name}（如 snapdragon-8）")
+    p.add_argument("--pages", "-p", type=int, default=1, help="每型号补采页数（默认 1）")
+    p.add_argument("--max-age", type=int, default=3, help="批次保鲜天数，超龄补采（默认 3）")
+    p.add_argument("--gap", type=float, default=8.0, help="型号间采集间隔秒（默认 8，勿调低）")
+    p.add_argument("--min-price", type=float, default=None)
+    p.add_argument("--max-price", type=float, default=None)
+    p.add_argument("--state", default=None)
+
     p = sub.add_parser("trend", help="多批次行情趋势")
     p.add_argument("keyword")
     p.add_argument("--last", type=int, default=10)
@@ -680,6 +756,7 @@ COMMANDS = {
     "login": login_mod.run,
     "search": cmd_search,
     "analyze": cmd_analyze,
+    "compare": cmd_compare,
     "trend": cmd_trend,
     "history": cmd_history,
     "batches": cmd_batches,

@@ -40,6 +40,24 @@ def phone_batch():
 
 
 class TestKeyTokens(unittest.TestCase):
+    def test_spec_of(self):
+        from analyze import spec_of
+        self.assertEqual(spec_of("小米14 12+256G 白色"), "12+256G")
+        self.assertEqual(spec_of("iQOO 13 16G+1T"), "16+1T")
+        self.assertEqual(spec_of("一加13 24GB+1TB 黑曜"), "24+1T")
+        self.assertIsNone(spec_of("影驰RTX 4070 SUPER 12G 显卡"))  # no plus
+        self.assertIsNone(spec_of("1260元 屏幕完好"))              # price, not spec
+        self.assertIsNone(spec_of("二手自行车"))
+
+    def test_spec_summary(self):
+        from analyze import spec_summary
+        items = [it(i, 1100 + i, title=t) for i, t in enumerate([
+            "小米14 12+256 白色", "小米14 12+256 黑色", "小米14 16+512", "小米14 配件"])]
+        rows = dict((k, (c, m)) for k, c, m in spec_summary(items))
+        self.assertEqual(rows["12+256G"][0], 2)
+        self.assertNotIn("配件", rows)
+
+
     def test_chip_synonyms(self):
         toks = key_tokens("8Gen3 手机")
         self.assertIn("8gen3", toks)

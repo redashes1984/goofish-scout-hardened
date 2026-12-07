@@ -1,0 +1,25 @@
+{
+  "snapdragon-8": {
+    "label": "骁龙8系旗舰SoC",
+    "generations": [
+      {
+        "gen": "8Gen2",
+        "alias": ["第二代骁龙8", "骁龙8gen2", "8 gen 2"],
+        "score": 160,
+        "models": ["小米13", "iQOO 11", "一加11", "Redmi K70"]
+      },
+      {
+        "gen": "8Gen3",
+        "alias": ["第三代骁龙8", "骁龙8gen3", "8 gen 3"],
+        "score": 220,
+        "models": ["小米14", "iQOO 12", "一加ACE3", "真我GT6"]
+      },
+      {
+        "gen": "8Elite",
+        "alias": ["骁龙8至尊", "8至尊版", "8 Elite", "8elite", "第四代骁龙8"],
+        "score": 300,
+        "models": ["小米15", "一加13", "iQOO 13", "真我GT7 Pro"]
+      }
+    ]
+  }
+}

@@ -149,6 +149,36 @@ def _norm_title(text: str) -> str:
     return re.sub(r"[\s\-_/|+，,。.]+", "", (text or "").lower())
 
 
+_SPEC_RE = re.compile(
+    r"(?<![\d.])(\d{1,2})\s*(?:gb?)?\s*\+\s*(\d{1,4})\s*(tb?|gb?)?(?![a-z0-9.])",
+    re.I)
+
+
+def spec_of(title: str) -> str | None:
+    """Normalised RAM+ROM spec from a phone/laptop title: '12+256G', '16+1T'."""
+    m = _SPEC_RE.search(title or "")
+    if not m:
+        return None
+    ram, rom, unit = int(m.group(1)), int(m.group(2)), (m.group(3) or "G").upper()
+    if unit.startswith("T"):
+        rom *= 1024
+    if not (4 <= ram <= 48) or not (32 <= rom <= 8192):
+        return None
+    return f"{ram}+{rom // 1024}T" if rom >= 1024 else f"{ram}+{rom}G"
+
+
+def spec_summary(items: list[Item]) -> list[tuple[str, int, float]]:
+    """(spec, count, median price) sorted by count desc, for the market table."""
+    groups: dict[str, list[float]] = {}
+    for it in items:
+        key = spec_of(it.title)
+        if key and it.price:
+            groups.setdefault(key, []).append(it.price)
+    out = [(k, len(v), median(v)) for k, v in groups.items()]
+    out.sort(key=lambda t: (-t[1], t[0]))
+    return out
+
+
 def key_tokens(keyword: str) -> list[str]:
     """Match tokens for a keyword: alphanumeric runs (>=3) plus chip synonyms.
 
@@ -239,6 +269,39 @@ def market_split(items: list[Item], today: date | None = None,
     result["suspect"].sort(key=lambda it: (-(it.want_num or 0), it.price))
     result["lead_bait"].sort(key=lambda it: -(it.want_num or 0))
     return result
+
+
+def render_compare(label: str, rows: list[dict[str, Any]]) -> str:
+    """Cross-generation value-for-money matrix (compare command).
+
+    Each row: {gen, score, model, count, median, thin, specs}.
+    Value score = benchmark score (万, approximate) / median price (元):
+    points per yuan — higher is better bang for buck.
+    """
+    lines = [f"# 跨代性价比矩阵：{label}", ""]
+    lines.append("| 性价比 | 代际 | 型号 | 真货池 | 中位价 | 规格分布（条数:中位） |")
+    lines.append("|---|---|---|---|---|---|")
+    scored = [r for r in rows if not r["thin"] and r["median"]]
+    ranked = sorted(scored, key=lambda r: -(r["score"] * 10000 / r["median"]))
+    for r in ranked:
+        value = r["score"] * 10000 / r["median"]
+        specs = " / ".join(f"{k} {c}条:{int(m)}" for k, c, m in r["specs"][:3])
+        lines.append(
+            f"| **{value:.0f}** | {r['gen']} | {r['model']} | {r['count']} | "
+            f"¥{r['median']:.0f} | {specs or '—'} |")
+    thin = [r["model"] for r in rows if r["thin"] or not r["median"]]
+    if thin:
+        lines.append(f"\n样本不足/池不成立：{'、'.join(thin)}（真货<10条，价格带不可比）")
+    if ranked:
+        best = ranked[0]
+        lines.append(
+            f"\n**性价比第一：{best['model']}（{best['gen']}）** — "
+            f"每元跑分 {best['score'] * 10000 / best['median']:.0f}，中位 ¥{best['median']:.0f}。")
+    lines.append(
+        "\n> 性价比 = 安兔兔约分(万)/中位价(元)，跑分为代际近似值，同分列内跨代比较有效；"
+        "整机还须核对：内存/存储规格、可扩展性（手机均不可换）、成色与保修。"
+        "规格价差大时以规格分布列为准（低配中位拉高整体性价比）。")
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------ risk & deals
