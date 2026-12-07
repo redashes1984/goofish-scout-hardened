@@ -139,6 +139,108 @@ def attr_counts(titles: list[str]) -> list[tuple[str, int, float]]:
     return out
 
 
+# ------------------------------------------------------------ market purity
+
+_CN_NUM = {"2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "七", "8": "八", "9": "九"}
+_CHIP_RE = re.compile(r"(8|9|10)\s*gen\s*([2-9])", re.I)
+
+
+def _norm_title(text: str) -> str:
+    return re.sub(r"[\s\-_/|+，,。.]+", "", (text or "").lower())
+
+
+def key_tokens(keyword: str) -> list[str]:
+    """Match tokens for a keyword: alphanumeric runs (>=3) plus chip synonyms.
+
+    "8Gen3 手机" -> ["8gen3", "8gen3r", "gen3", "第三代骁龙8", "骁龙8gen3", ...]
+    "4070S 二手" -> ["4070s", "4070super", "s4070" ...]
+    Pure-CJK keywords yield [] (no reliable token) and the caller falls back.
+    """
+    toks = {t.lower() for t in re.findall(r"[0-9a-zA-Z]{3,}", keyword)}
+    out: set[str] = set(toks)
+    for m in _CHIP_RE.finditer(keyword):
+        major, n = m.group(1), m.group(2)
+        out |= {
+            f"{major}gen{n}", f"{major}gen{n}r", f"gen{n}",
+            f"第{_CN_NUM[n]}代骁龙{major}", f"骁龙{major}gen{n}",
+        }
+    for t in list(out):  # 4070S <-> 4070 SUPER are the same card
+        m = re.fullmatch(r"(\d{4})(s|ti)", t)
+        if m:
+            out |= {f"{m.group(1)}super", f"{m.group(1)}{m.group(2)}"}
+            if m.group(2) == "s":
+                out.add(f"s{m.group(1)}")  # 标题倒装 S4070
+    return sorted(out)
+
+
+def market_split(items: list[Item], today: date | None = None,
+                 tokens: list[str] | None = None) -> dict[str, Any]:
+    """Split a batch into genuine / lead_bait / suspect / noise pools.
+
+    Anchor priority:
+    1. token filter — titles containing a keyword token (chip/card model,
+       normalised incl. CJK synonyms) are the real-product market; log-price
+       mode of that subset gives the centre.
+    2. no usable tokens -> log-price mode (0.5-octave bins) of the whole
+       batch.  Items within centre/2..centre*2 are the market.  Below it,
+       seller profile separates two opposite shapes (user taxonomy,
+       2026-12-07):
+
+    - lead_bait: shop traffic farming — very low price (below centre/3)
+      with >=50 wants.  Usually real merchants farming clicks: credit
+      and deal counts tend to be healthy.  Statistical noise, not scams.
+    - suspect: scammer shape — price < centre/2, credit weak or absent,
+      listing fresh (<=7 days).
+    - noise: cross-listed accessories/services piggybacking the keyword.
+
+    Returns thin=True when the batch cannot support a trustworthy market.
+    """
+    today = today or date.today()
+    priced = [it for it in items if it.price and it.price > 0]
+    result: dict[str, Any] = {
+        "genuine": [], "lead_bait": [], "suspect": [], "noise": [],
+        "center": None, "thin": True,
+    }
+    norm = {it.item_id: _norm_title(it.title) for it in priced}
+    hits: list[Item] = []
+    if tokens:
+        nt = [_norm_title(t) for t in tokens]
+        hits = [it for it in priced if any(t in norm[it.item_id] for t in nt)]
+    pool = hits if len(hits) >= 5 else priced
+    if len(pool) < 10:
+        result["genuine"] = pool
+        result["noise"] = [it for it in priced if it not in pool]
+        return result
+    bins: dict[int, list[Item]] = {}
+    for it in pool:
+        bins.setdefault(int(math.log2(it.price) * 2), []).append(it)
+    center = median([it.price for it in max(bins.values(), key=len)])
+    result["center"] = center
+    result["thin"] = center < 100  # a sub-¥100 "market" = virtual goods / parts pool
+    for it in priced:
+        if center / 2 <= it.price <= center * 2:
+            result["genuine"].append(it)
+            continue
+        want = it.want_num or 0
+        credit = it.credit_level
+        fresh = False
+        if it.publish_time:
+            try:
+                d = datetime.strptime(it.publish_time[:10], "%Y-%m-%d").date()
+                fresh = (today - d).days <= 7
+            except ValueError:
+                pass
+        if it.price < center * 0.5 and (credit is None or credit <= 3) and fresh:
+            result["suspect"].append(it)
+        elif it.price < center / 3 and want >= 50:
+            result["lead_bait"].append(it)
+        else:
+            result["noise"].append(it)
+    result["suspect"].sort(key=lambda it: (-(it.want_num or 0), it.price))
+    result["lead_bait"].sort(key=lambda it: -(it.want_num or 0))
+    return result
+
+
 # ------------------------------------------------------------ risk & deals
 
 def risk_flags(
@@ -255,10 +357,33 @@ def render_report(
 ) -> str:
     """Render the full Markdown analysis report."""
     meta = meta or {}
-    prices = [it.price for it in items]
+    split = market_split(items, tokens=key_tokens(keyword))
+    if split["thin"]:
+        reason = ("命中样本全为低价虚拟物/配件（中位 <100 元）"
+                  if split["center"] is not None and split["center"] < 100
+                  else "关键词命中不足、样本过薄")
+        lines0 = [
+            "## 0. 市场纯度",
+            f"⚠️ {reason}，本批行情数字不可信；"
+            "手机/平板/显卡请用**具体型号**做关键词（如「小米14」），芯片词（8Gen3）是灰产钓鱼池。",
+            "",
+        ]
+        scope_note = "（行情口径：全量，样本过薄未过滤）"
+        market_items = items
+    else:
+        head = (f"（行情口径：真货池 {len(split['genuine'])}/{len(items)} 条，"
+                f"已剔除引流 {len(split['lead_bait'])} · 可疑 {len(split['suspect'])} · 杂讯 {len(split['noise'])}）")
+        if len(split["genuine"]) >= 10:
+            market_items = split["genuine"]
+            scope_note = head
+        else:
+            market_items = items
+            scope_note = "（行情口径：全量，真货池不足 10 条）"
+        lines0 = []
+    prices = [it.price for it in market_items if it.price]
     stats = describe(prices)
     hist_lines, _ = build_histogram(prices, bins=bins)
-    n = len(items)
+    n = len(market_items)
 
     lines: list[str] = []
     lines.append(f"# 闲鱼行情分析报告：{_inline(keyword)}")
@@ -282,8 +407,34 @@ def render_report(
         lines.append(f"> 过滤条件：{'，'.join(filters)}")
     lines.append("")
 
+    # 0. purity split
+    if split["thin"]:
+        lines.extend(lines0)
+    else:
+        lines.append("## 0. 市场纯度")
+        lines.append(
+            f"- 真货（行情样本）：**{len(split['genuine'])}** 条"
+            f" · 低价引流 {len(split['lead_bait'])} · 可疑 {len(split['suspect'])} · 杂讯 {len(split['noise'])}"
+        )
+        for label, pool in (("引流号（商家吸流量，非骗）", split["lead_bait"]),
+                            ("可疑骗子画像（低价+低信用+新发）", split["suspect"])):
+            if not pool:
+                continue
+            lines.append(f"\n**{label}**\n")
+            lines.append(_table(
+                ["价格", "想要", "信用", "发布", "地区", "标题"],
+                [[fmt_price(it.price), str(it.want_num or "-"),
+                  str(it.credit_level if it.credit_level is not None else "-"),
+                  (it.publish_time or "-")[:10],
+                  it.area or "-",
+                  (it.title or "")[:30]] for it in pool[:10]],
+            ))
+        lines.append("")
+
     # 1. price
     lines.append("## 1. 价格概况")
+    if scope_note:
+        lines.append(scope_note)
     if n == 0:
         lines.append("本次没有采集到商品，请扩大页数或调整过滤条件。")
     else:
