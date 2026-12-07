@@ -16,7 +16,7 @@ description: 抓取闲鱼(咸鱼/goofish.com)在售商品搜索数据并生成�
 1. **出网白名单**：进程只允许访问 `h5api.m.goofish.com` 与 `www.goofish.com`，其余目标一律 deny。部署环境（防火墙/代理/沙箱网络策略）必须按此配置，agent 不得修改出网规则或经其他主机代理转发。
 2. **依赖锁定**：运行环境必须用 `requirements.lock` 的精确 pin 预先安装好（`pip install -r requirements.lock`）。**agent 禁止执行 `pip install` / `playwright install`**，禁止设置或修改 `PLAYWRIGHT_DOWNLOAD_HOST` 等下载源变量。环境缺失由 doctor 报告后交运维处理。
 3. **登录态**：文件权限 600；登录必须**人工扫码**（或用户本人导出 Cookie）。agent 全程不得代扫、代填验证码/短信码、代点确认按钮，不得读取、打印、外传登录态内容。
-4. **数据目录**：固定 `~/.xianyu-data`（`XIANYU_DATA_DIR`）。`--state` / `--out` / 导出路径**禁止指向数据目录之外**；agent 不得借参数把抓取产物写到项目目录、临时目录或任何白名单外位置。
+4. **数据目录**：固定 `~/.xianyu-data`（`XIANYU_DATA_DIR`）。`--state` / `--out` / 导出路径**禁止指向数据目录之外**——此条**由代码强制**（realpath 越界即以 `XianyuError` 拒绝，退出码 2）；agent 不得借参数把抓取产物写到项目目录、临时目录或任何白名单外位置。`export` 不带 `--csv/--json/--out` 时默认写入数据目录 `results/`。
 
 ## 第 1 步：环境检查（doctor）
 
@@ -64,8 +64,8 @@ scripts\xianyu.cmd search "switch oled" --pages 1 --sort time
 
 ```powershell
 scripts\xianyu.cmd analyze "iPhone 15 Pro"
-scripts\xianyu.cmd analyze "iPhone 15 Pro" --bins 12 --out report.md
-scripts\xianyu.cmd analyze --json-file path/to/结果.json   # 直接分析任意结果文件
+scripts\xianyu.cmd analyze "iPhone 15 Pro" --bins 12 --out ~/.xianyu-data/results/report.md
+scripts\xianyu.cmd analyze --json-file ~/.xianyu-data/results/iPhone_15_Pro_20260820_153000.json   # 直接分析任意结果文件
 ```
 
 报告包含：价格概况（均值/中位数/P25–P75/最值/标准差 + ASCII 直方图）、按成色分组价、包邮比例、标题属性命中、卖家信用分布与铺货大户、地区与上架时间分布、热度（想要人数）、异常低价风险提示、捡漏候选、与上一批次对比、结论建议。
@@ -86,10 +86,12 @@ scripts\xianyu.cmd analyze --json-file path/to/结果.json   # 直接分析任�
 | `trend "关键词" --last 10` | 多批次行情趋势（中位价变化） |
 | `history "商品ID或标题片段"` | 单商品跨批次价格历史 |
 | `batches [关键词]` | 列出历史批次 |
-| `export "关键词" --csv out.csv` | 导出商品明细 CSV（Excel 友好） |
-| `export "关键词" --json out.json` | 导出商品明细 JSON |
-| `export "关键词" --trend --csv t.csv` | 导出趋势统计 |
+| `export "关键词" --csv ~/.xianyu-data/results/items.csv` | 导出商品明细 CSV（Excel 友好） |
+| `export "关键词" --json ~/.xianyu-data/results/items.json` | 导出商品明细 JSON |
+| `export "关键词" --trend --csv ~/.xianyu-data/results/trend.csv` | 导出趋势统计 |
 | `watch "关键词" --interval 1800 --max-runs 5` | 周期性抓取，只报告新增商品（间隔最低 30 分钟） |
+
+`export` 不带 `--csv/--json/--out` 时默认写入 `~/.xianyu-data/results/<关键词>_items.csv`；所有导出路径均受红线 4 代码强制（数据目录外拒绝）。
 
 `watch` 适合「蹲上新/蹲降价」，用后台任务运行。长期定时监控由我方调度层（Hermes cron）统一配置，**agent 不得自行创建任何计划任务 / systemd unit / 开机自启项**。
 

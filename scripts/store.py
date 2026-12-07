@@ -14,9 +14,23 @@ from pathlib import Path
 from typing import Any, Iterable
 
 if __package__:
-    from .common import Item, XianyuError, db_path, now_iso, protect_file
+    from .common import (
+        Item,
+        XianyuError,
+        db_path,
+        ensure_private_dir,
+        now_iso,
+        protect_file,
+    )
 else:
-    from common import Item, XianyuError, db_path, now_iso, protect_file
+    from common import (
+        Item,
+        XianyuError,
+        db_path,
+        ensure_private_dir,
+        now_iso,
+        protect_file,
+    )
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
@@ -62,15 +76,21 @@ CREATE INDEX IF NOT EXISTS idx_batches_keyword ON batches(keyword, created_at);
 
 def connect(path: Path | str | None = None) -> sqlite3.Connection:
     path = Path(path) if path else db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(path.parent)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
-    # Crawled data inherits the private-dir policy: the DB is chmod 600 on
-    # every connect (idempotent), closing any window where a fresh file is
-    # world-readable under the default umask.
+    # Crawled data inherits the private-dir policy: the DB (chmod 600 on
+    # every connect, idempotent) and its WAL/SHM sidecars — the -wal file
+    # carries the same rows the main DB does, so protecting only x.db leaves
+    # a 0644 sidecar leak (P1-c).  Sidecars exist only while the DB is in
+    # WAL use: chmod-if-present, never fail on absence.
     protect_file(path)
+    for suffix in ("-wal", "-shm"):
+        side = path.with_name(path.name + suffix)
+        if side.exists():
+            protect_file(side)
     return conn
 
 

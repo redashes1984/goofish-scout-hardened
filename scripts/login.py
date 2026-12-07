@@ -22,6 +22,8 @@ if __package__:
         XianyuError,
         default_state_path,
         dump_json_atomic,
+        ensure_private_dir,
+        ensure_within_data_dir,
         force_utf8_stdio,
         log,
         protect_file,
@@ -34,6 +36,8 @@ else:
         XianyuError,
         default_state_path,
         dump_json_atomic,
+        ensure_private_dir,
+        ensure_within_data_dir,
         force_utf8_stdio,
         log,
         protect_file,
@@ -97,7 +101,7 @@ def login_with_browser(
             except Exception:
                 pass
 
-    state_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(state_path.parent)  # layers created private (P1-b)
     dump_json_atomic(state_path, state)
     protect_file(state_path)
     return state_path
@@ -127,7 +131,7 @@ def login_with_cookie_header(cookie_header: str, state_path: Path) -> Path:
         raise NotLoggedInError(
             f"Cookie 串中缺少登录 cookie（{LOGIN_COOKIE}），请确认已在浏览器登录闲鱼后再导出"
         )
-    state_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(state_path.parent)  # layers created private (P1-b)
     dump_json_atomic(state_path, {"cookies": records, "origins": []})
     protect_file(state_path)
     return state_path
@@ -162,7 +166,11 @@ def load_cookies(state_path: Path | str) -> list[dict[str, str]]:
 
 
 def run(args: argparse.Namespace) -> int:
+    # P1-b (红线 4): a custom --state must stay inside the data dir — the
+    # state file holds login cookies, writing it to an arbitrary path leaks
+    # credentials.  Fail-closed before any browser launch.
     state_path = Path(args.state) if args.state else default_state_path()
+    state_path = ensure_within_data_dir(state_path, "--state")
 
     if args.cookie_stdin:
         if sys.stdin.isatty():

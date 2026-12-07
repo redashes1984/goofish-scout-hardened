@@ -1,8 +1,11 @@
-"""Read-only environment checks.
+"""Environment checks (read-mostly).
 
-Runs no browser, makes no network request, writes no file and never reads
-credential contents - only the presence/type of files.  Emits one JSON object
-with an actionable `next_action`.
+Runs no browser and makes no network request, and never reads credential
+contents - only the presence/type of files.  The only filesystem side
+effect is the shared data-dir policy: ensure_private_dir creates the data
+directory (0700) when missing and *warns* (never chmods) about pre-existing
+directories with loose permissions.  Emits one JSON object with an
+actionable `next_action`.
 """
 
 from __future__ import annotations
@@ -82,7 +85,11 @@ def run_checks() -> dict:
             checks.append({"name": pkg, "ok": True, "detail": "已安装"})
         except ImportError:
             checks.append(
-                {"name": pkg, "ok": False, "detail": f"未安装（pip install {pkg}）"}
+                {
+                    "name": pkg,
+                    "ok": False,
+                    "detail": f"{pkg} 缺失，联系运维按 requirements.lock 安装（agent 禁止自行 pip install）",
+                }
             )
 
     chrome = _find_chrome()
@@ -141,7 +148,8 @@ def run(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="xianyu.py doctor", description="环境自检（只读，不启动浏览器）"
+        prog="xianyu.py doctor",
+        description="环境自检（不联网、不启动浏览器；仅确保数据目录存在并收紧权限）",
     )
     args = parser.parse_args(argv)
     return run(args)

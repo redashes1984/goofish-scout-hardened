@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import sys
 import time
 from pathlib import Path
@@ -17,7 +18,7 @@ from pathlib import Path
 if __package__:
     from . import doctor as doctor_mod
     from . import login as login_mod
-    from .analyze import describe, render_report
+    from .analyze import describe, escape_md, render_report
     from .common import (
         DEFAULT_DELAY_RANGE,
         KEYWORD_COOLDOWN_SECONDS,
@@ -35,18 +36,19 @@ if __package__:
         default_state_path,
         dump_json_atomic,
         emit_json,
+        ensure_within_data_dir,
         fmt_price,
         force_utf8_stdio,
         load_json,
         log,
         now_iso,
-        protect_file,
         raw_dir,
         results_dir,
         slugify,
         timestamp_slug,
+        write_bytes_private,
     )
-    from .export import write_items_csv, write_items_json
+    from .export import write_items_csv, write_items_json, write_trend_csv
     from .login import load_cookies
     from .mtop import MtopClient
     from .spider import crawl, resolve_sort
@@ -64,7 +66,7 @@ if __package__:
 else:
     import doctor as doctor_mod
     import login as login_mod
-    from analyze import describe, render_report
+    from analyze import describe, escape_md, render_report
     from common import (
         DEFAULT_DELAY_RANGE,
         KEYWORD_COOLDOWN_SECONDS,
@@ -82,18 +84,19 @@ else:
         default_state_path,
         dump_json_atomic,
         emit_json,
+        ensure_within_data_dir,
         fmt_price,
         force_utf8_stdio,
         load_json,
         log,
         now_iso,
-        protect_file,
         raw_dir,
         results_dir,
         slugify,
         timestamp_slug,
+        write_bytes_private,
     )
-    from export import write_items_csv, write_items_json
+    from export import write_items_csv, write_items_json, write_trend_csv
     from login import load_cookies
     from mtop import MtopClient
     from spider import crawl, resolve_sort
@@ -123,6 +126,16 @@ def _open_conn():
 def _clamp_rows(n: int) -> int:
     """Hard-clamp --rows into [1, 100] (P1-4: audit floor/ceiling)."""
     return max(MIN_ROWS, min(int(n), MAX_ROWS))
+
+
+def _validated_state_path(args: argparse.Namespace) -> Path:
+    """--state must live inside the data dir (P1-b, 部署红线 4, fail-closed).
+
+    Validated before any credential file is read or written; the default
+    path (data_dir()/storage_state.json) trivially passes.
+    """
+    sp = Path(args.state) if getattr(args, "state", None) else default_state_path()
+    return ensure_within_data_dir(sp, "--state")
 
 
 def _enforce_keyword_cooldown(
@@ -156,7 +169,7 @@ def cmd_search(args: argparse.Namespace) -> int:
         _enforce_keyword_cooldown(conn, args.keyword)
     finally:
         conn.close()
-    state_path = Path(args.state) if args.state else default_state_path()
+    state_path = _validated_state_path(args)
     cookies = load_cookies(state_path)  # raises NotLoggedInError with guidance
     sort_field, sort_value = resolve_sort(args.sort)
     # P1-4: page delay may be relaxed upward but never below 2.0s.
@@ -217,7 +230,12 @@ def cmd_search(args: argparse.Namespace) -> int:
         finally:
             conn.close()
 
-    out_path = Path(args.out) if args.out else results_dir() / f"{batch_id}.json"
+    # P1-b (红线 4, code-enforced): --out must stay inside the data dir.
+    out_path = (
+        ensure_within_data_dir(args.out, "--out")
+        if args.out
+        else results_dir() / f"{batch_id}.json"
+    )
     payload = {
         "ok": summary.error is None,
         "keyword": args.keyword,
@@ -307,9 +325,15 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         meta = {**batch, "batch_id": batch["id"]}
 
     report = render_report(keyword, items, meta=meta, bins=args.bins, prev_stats=prev_stats)
-    out_path = Path(args.out) if args.out else results_dir() / f"report_{slugify(keyword)}_{timestamp_slug()}.md"
-    out_path.write_text(report, encoding="utf-8")
-    protect_file(out_path)  # reports embed crawled data: keep them user-private
+    # P1-b: --out confined to the data dir; P1-c: the report embeds crawled
+    # (untrusted) data, so it is created 0600 up front — no write-then-chmod
+    # window, parent dirs private-first.
+    out_path = (
+        ensure_within_data_dir(args.out, "--out")
+        if args.out
+        else results_dir() / f"report_{slugify(keyword)}_{timestamp_slug()}.md"
+    )
+    write_bytes_private(out_path, report.encode("utf-8"))
 
     if args.json:
         emit_json({"ok": True, "keyword": keyword, "report_path": str(out_path), "count": len(items)})
@@ -357,7 +381,10 @@ def cmd_trend(args: argparse.Namespace) -> int:
 
     header = "| 时间 | 批次 | 数量 | 最低 | 中位 | 最高 | 中位变化 | 状态 |\n|---|---|---|---|---|---|---|---|"
     table = "\n".join("| " + " | ".join(r) + " |" for r in stats_rows)
-    text = f"# {args.keyword} 行情趋势\n\n{header}\n{table}\n"
+    # Keyword is CLI text shown as a Markdown heading: escape it (P1-a
+    # closure for the other Markdown-emitting commands; every cell above is
+    # code-generated — batch ids are slugify-sanitized, stats are numeric).
+    text = f"# {escape_md(args.keyword)} 行情趋势\n\n{header}\n{table}\n"
     if args.json:
         emit_json({"ok": True, "keyword": args.keyword, "rows": stats_rows})
     else:
@@ -376,11 +403,16 @@ def cmd_history(args: argparse.Namespace) -> int:
     if not rows:
         raise XianyuError(f"没有找到 {args.query!r} 相关的历史记录")
     items = [
-        [r["crawled_at"][:16], r["batch_id"], r["title"][:36], fmt_price(r["price"])]
+        [
+            r["crawled_at"][:16],
+            r["batch_id"],
+            escape_md((r["title"] or "")[:36]).replace("\n", " ").replace("\r", " "),
+            fmt_price(r["price"]),
+        ]
         for r in rows
     ]
     text = (
-        f"# {args.query} 价格历史\n\n"
+        f"# {escape_md(args.query)} 价格历史\n\n"
         "| 时间 | 批次 | 标题 | 价格 |\n|---|---|---|---|\n"
         + "\n".join("| " + " | ".join(i) + " |" for i in items)
         + "\n"
@@ -414,13 +446,18 @@ def cmd_batches(args: argparse.Namespace) -> int:
     print("| 时间 | 批次 | 关键词 | 商品数 | 页数 | 状态 | 备注 |")
     print("|---|---|---|---|---|---|---|")
     for row in table:
-        print("| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |")
+        print("| " + " | ".join(escape_md(str(c)).replace("\n", " ") for c in row) + " |")
     return 0
 
 
 # ------------------------------------------------------------------ export
 
 def cmd_export(args: argparse.Namespace) -> int:
+    # P1-b (红线 4): every export target is confined to the data dir before
+    # the database is even opened; trend and item exports share the check.
+    csv_path = ensure_within_data_dir(args.csv, "--csv") if args.csv else None
+    json_path = ensure_within_data_dir(args.json, "--json") if args.json else None
+    out_path = ensure_within_data_dir(args.out, "--out") if args.out else None
     conn = _open_conn()
     try:
         if args.trend:
@@ -462,27 +499,26 @@ def cmd_export(args: argparse.Namespace) -> int:
         conn.close()
 
     if args.trend:
-        if args.csv:
-            import csv
-
-            with open(args.csv, "w", newline="", encoding="utf-8-sig") as fh:
-                w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()) if rows else [])
-                if rows:
-                    w.writeheader()
-                    w.writerows(rows)
+        if csv_path:
+            # P1-c: trend CSV goes through the same protected exit as item
+            # CSV (0600 at creation + CSV-injection neutralization).
+            write_trend_csv(csv_path, rows)
+            print(f"CSV 已导出：{csv_path}")
         else:
-            print(__import__("json").dumps(rows, ensure_ascii=False, indent=2))
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
 
     base = slugify(args.keyword or args.batch)
-    if args.csv:
-        write_items_csv(args.csv, rows)
-        print(f"CSV 已导出：{args.csv}")
-    if args.json:
-        write_items_json(args.json, rows)
-        print(f"JSON 已导出：{args.json}")
-    if not args.csv and not args.json:
-        out = Path(args.out) if args.out else Path(f"{base}_items.csv")
+    if csv_path:
+        write_items_csv(csv_path, rows)
+        print(f"CSV 已导出：{csv_path}")
+    if json_path:
+        write_items_json(json_path, rows)
+        print(f"JSON 已导出：{json_path}")
+    if not csv_path and not json_path:
+        # P1-d (红线 4): the no-argument default lands in 数据目录/results/
+        # — never the CWD, so产物 cannot leak into project dirs.
+        out = out_path if out_path else results_dir() / f"{base}_items.csv"
         write_items_csv(out, rows)
         print(f"CSV 已导出：{out}")
     return 0
@@ -494,7 +530,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
     interval = max(args.interval, MIN_WATCH_INTERVAL_SECONDS)
     if args.interval < MIN_WATCH_INTERVAL_SECONDS:
         log(f"间隔已提升到最小值 {MIN_WATCH_INTERVAL_SECONDS}s（30 分钟），避免触发风控")
-    state_path = Path(args.state) if args.state else default_state_path()
+    state_path = _validated_state_path(args)
     cookies = load_cookies(state_path)
     runs = 0
     while args.max_runs is None or runs < args.max_runs:
@@ -562,7 +598,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("doctor", help="环境自检（只读）")
+    p = sub.add_parser("doctor", help="环境自检（不联网、不启动浏览器）")
 
     p = sub.add_parser("login", help="扫码登录（一次性，需要浏览器）")
     p.add_argument("--state", default=None)

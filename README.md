@@ -2,19 +2,19 @@
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
-![Tests](https://img.shields.io/badge/tests-58%20passed-brightgreen.svg)
+![Tests](https://img.shields.io/badge/tests-89%20passed-brightgreen.svg)
 [![GitHub](https://img.shields.io/badge/GitHub-SearchT--zy%2Fxianyu--search-181717.svg)](https://github.com/SearchT-zy/xianyu-search)
-[![Changelog](https://img.shields.io/badge/CHANGELOG-0.2.0-orange.svg)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/CHANGELOG-0.3.0+hardened-orange.svg)](CHANGELOG.md)
 
 一个本地运行的闲鱼（goofish.com）数据抓取与分析工具集：输入一个关键词，就能拿到在售商品列表，并自动生成多维行情分析报告。既可以直接配合 AI Agent 使用（SKILL.md），也可以作为独立 CLI / Python 库用于**定制开发**。
 
-> 🔒 本 fork 为加固版：接口只读白名单、cookie 域白名单、禁跟随重定向、参数硬钳制、产物文件 0600/目录 0700、同关键词 600s 冷却。部署约束见 `SKILL.md`「部署红线」。
+> 🔒 本 fork 为加固版：接口只读白名单、cookie 域白名单、禁跟随重定向、`trust_env=False` 禁代理劫持、参数硬钳制、同关键词 600s 冷却、Markdown/CSV 注入中和（转义幂等）、产物文件创建即 0600、新建目录逐层 0700（不动已存在目录）、`--state/--out/--csv/--json` 越出数据目录代码级拒绝。部署约束见 `SKILL.md`「部署红线」。
 
 ## 功能一览
 
 | 功能 | 命令 | 说明 |
 |---|---|---|
-| 环境自检 | `doctor` | 只读检查 Python / 依赖 / 浏览器 / 登录态 |
+| 环境自检 | `doctor` | 检查 Python / 依赖 / 浏览器 / 登录态（不联网；仅确保数据目录存在） |
 | 扫码登录 | `login` | 一次性扫码，之后纯 HTTP 抓取；支持 Cookie 导入 |
 | 搜索抓取 | `search "关键词"` | 多页翻页、价格/地区过滤、排序、去重、自动入库 |
 | 行情分析 | `analyze "关键词"` | 生成 Markdown 分析报告（见下方「分析维度」） |
@@ -132,7 +132,7 @@ xianyu-search/
 ├── scripts/               CLI 与核心模块（mtop/parser/spider/login/store/analyze/export）
 ├── references/            api_reference.md（CLI 契约）· data_schema.md（字段与扩展点）
 ├── docs/                  ARCHITECTURE.md（数据流与模块地图）
-├── tests/                 58 个离线单测
+├── tests/                 89 个离线单测
 ├── evals/                 skill 触发评测用例
 ├── pyproject.toml         pip 安装与 xianyu 命令入口
 ├── CHANGELOG.md           版本历史

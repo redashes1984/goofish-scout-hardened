@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xianyu-search"
-version = "0.2.0"
+version = "0.3.0+hardened"
 description = "闲鱼(goofish.com)行情抓取与分析：搜索 → 抓取 → 多维分析报告 → 趋势/历史/监控/导出"
 readme = "README.md"
 requires-python = ">=3.10"

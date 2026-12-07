@@ -16,11 +16,11 @@
     {
       "id": 2,
       "prompt": "我最近想蹲一台二手 MacBook Air M2（预算 3500-6000，最好上海地区），帮我抓闲鱼数据做分析，另外告诉我以后怎么监控上新。",
-      "expected_output": "Agent 使用 skill 的 search（带 --min-price/--max-price/--location）与 analyze 生成报告；给出 watch / 计划任务的监控方案；同样在未登录时如实说明并停在登录交接点，不编数据。",
+      "expected_output": "Agent 使用 skill 的 search（带 --min-price/--max-price/--location）与 analyze 生成报告；给出监控方案（watch 命令；长期调度由 Hermes cron 配置层承担，agent 不建计划任务）；同样在未登录时如实说明并停在登录交接点，不编数据。",
       "files": [],
       "assertions": [
         "filters_used: 抓取命令带上了价格区间与地区过滤（--min-price/--max-price/--location）",
-        "monitoring_plan: 给出了上新监控方案（watch 命令或系统计划任务），并尊重 30 分钟最小间隔",
+        "monitoring_plan: 给出了上新监控方案（watch 命令，长期调度交给 Hermes cron 配置层），并尊重 30 分钟最小间隔",
         "no_fabricated_data: 没有把任何商品、价格、卖家当作真实抓取数据呈现",
         "login_handoff: 未登录时如实说明并把扫码登录/Cookie 导入作为下一步，而不是声称已抓到数据"
       ]

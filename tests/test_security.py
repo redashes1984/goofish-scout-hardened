@@ -191,7 +191,9 @@ class TestMarkdownEscaping(unittest.TestCase):
             "\\[text\\]\\(http://evil.example\\)",
         )
         self.assertEqual(escape_md("a`b<c>d!e"), "a\\`b\\<c\\>d\\!e")
-        self.assertEqual(escape_md("back\\slash"), "back\\\\slash")
+        # Idempotent tokenizer (P1-a): "\s" is an inert CommonMark sequence
+        # (letters are not escapable), so it is preserved, not doubled.
+        self.assertEqual(escape_md("back\\slash"), "back\\slash")
         self.assertEqual(escape_md("plain 中文 123"), "plain 中文 123")
 
     def test_table_cells_escaped(self):

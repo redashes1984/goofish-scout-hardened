@@ -6,7 +6,7 @@
 
 ## doctor
 
-只读检查，不联网、不启动浏览器、不写文件、不读取凭证内容。
+不联网、不启动浏览器、不读取凭证内容（只看登录态文件的存在性与解析结果）。唯一落盘副作用：按数据目录策略确保目录存在——缺失的目录逐层以 0700 新建；已存在的目录权限过宽只告警、不修改（粘滞位目录绝不动）。
 
 ```json
 {
@@ -28,7 +28,7 @@
 ## login
 
 ```text
---state PATH      登录态输出路径（默认 ~/.xianyu-data/storage_state.json）
+--state PATH      登录态输出路径（默认 ~/.xianyu-data/storage_state.json；代码强制限数据目录内，越界以 XianyuError 拒绝、退出码 2）
 --timeout SEC     等待登录秒数（默认 300）
 --channel NAME    浏览器通道（chrome / msedge 等；默认自动选择）
 --cookie-stdin    从 stdin 读 Cookie 头字符串构建登录态（免浏览器）
@@ -47,14 +47,14 @@ keyword            必填
 --max-price Y      最高价（含边界，本地过滤）
 --location S       地区子串（本地过滤）
 --sort NAME        default | time | price-asc | price-desc（提示性排序）
---state PATH       登录态路径（默认同 login；禁止指向数据目录外）
+--state PATH       登录态路径（默认同 login；代码强制限数据目录内）
 --delay-min A      页间随机延迟下界（默认 2.0s，代码钳制最小 2.0s）
 --delay-max B      页间随机延迟上界（默认 5.0s，代码钳制最小 2.0s）
 --punish-backoff S 风控退避秒数（默认 60，代码钳制最小 30）
 --dump-raw         每页原始响应写入 数据目录/raw/
 --no-store         不入 SQLite，只写结果 JSON（注意：冷却判定基于已入库批次）
 --note TEXT        批次备注
---out PATH         结果 JSON 路径（默认 数据目录/results/<批次>.json；部署红线要求限数据目录内）
+--out PATH         结果 JSON 路径（默认 数据目录/results/<批次>.json；红线 4 由代码强制，越界拒绝）
 --json             stdout 输出机器可读 JSON
 --quiet            减少 stderr 日志
 ```
@@ -108,7 +108,7 @@ keyword            关键词（默认分析其最近一次批次）
 --min-price X      分析时二次过滤（排除占位价）
 --max-price Y      分析时二次过滤
 --bins N           直方图分箱数（默认 10）
---out PATH         报告输出路径（默认 数据目录/results/report_*.md）
+--out PATH         报告输出路径（默认 数据目录/results/report_*.md；红线 4 由代码强制，越界拒绝）
 --json             stdout 只输出 {"ok": true, "report_path": ..., "count": ...}
 --quiet            只打印报告路径
 ```
@@ -143,10 +143,10 @@ keyword            可选过滤
 ```text
 keyword            关键词（默认其最近一批）
 --batch ID         或指定批次
---csv PATH         明细 CSV（utf-8-sig，Excel 友好）
---json PATH        明细 JSON
---out PATH         未指定 --csv/--json 时的默认 CSV 路径
---trend            改为导出趋势统计
+--csv PATH         明细 CSV（utf-8-sig，Excel 友好；红线 4 由代码强制，越界拒绝）
+--json PATH        明细 JSON（同上）
+--out PATH         未指定 --csv/--json 时的 CSV 路径（默认 数据目录/results/<关键词>_items.csv，不再落在 CWD）
+--trend            改为导出趋势统计（--csv 走同款受保护写出：0600 + 公式中和）
 --last N           与 --trend 连用，取最近 N 批（默认 10）
 ```
 
@@ -162,7 +162,7 @@ keyword            必填
 --pages N          每轮页数（默认 1）
 --rows N           每页条数（默认 30）
 --min-price X / --max-price Y / --location S   过滤
---state PATH       登录态路径
+--state PATH       登录态路径（代码强制限数据目录内）
 --json             每轮 stdout 输出 JSON：{ok, run, keyword, batch_id, count, new_count, new_items, error, error_type}
 ```
 
@@ -177,7 +177,7 @@ keyword            必填
 | `RateLimitedError` | 风控/滑块/接口 3xx 重定向 | 停止，冷却 ≥30 分钟 |
 | `TokenError` | mtop 签名 token 异常 | 重新 login |
 | `ParseError` | 响应结构变化 | --dump-raw 排查，修 parser.py |
-| `XianyuError` | 其他接口/业务错误（含同关键词冷却拒绝） | 按 message 处理 |
+| `XianyuError` | 其他接口/业务错误（含同关键词冷却拒绝、`--state/--out/--csv/--json` 越出数据目录拒绝） | 按 message 处理 |
 
 库层安全约束（非 CLI 契约）：`MtopClient.request` 只接受 `ALLOWED_APIS`
-白名单接口，越界抛 `PermissionError`；非 goofish.com 域 cookie 装载时丢弃。
+白名单接口，越界抛 `PermissionError`；`version` 参数限 `^[0-9.]+$`（防 URL 路径注入）；非 goofish.com 域 cookie 装载时丢弃；HTTP 客户端 `trust_env=False`（忽略 `HTTP(S)_PROXY` 等环境变量，杜绝代理劫持出流）且不跟随重定向；`MtopClient` 发出的请求不读取任何代理/证书环境变量。写出层：所有 CSV/JSON/报告/登录态文件创建即 0600（`write_bytes_private` / `dump_json_atomic` 的 O_EXCL 临时文件），目录逐层 0700（仅新建层），SQLite 的 `-wal`/`-shm` 伴随文件同受保护；`ensure_within_data_dir` 以 realpath 强制 CLI 产物路径位于数据目录内。

@@ -201,16 +201,39 @@ def deal_candidates(
 
 # ------------------------------------------------------------ report text
 
-# Markdown meta characters neutralized in _table cells (P1-2).  Seller-owned
-# text (titles, nicknames, areas) is untrusted: an escaped cell can no longer
-# forge a clickable [text](url) link, an image, inline code, raw HTML, a
-# code-span breaker (``) or a link-embedding ( ! ) construct in the report.
-_MD_ESCAPE_RE = re.compile(r"([\\`\[\]()!<>|])")
+# Markdown meta characters neutralized in every report surface (P1-2, P1-a):
+# table cells, headings, blockquote lines and bullet lines.  Seller-owned
+# text (titles, nicknames, areas) and user-supplied notes/keywords are
+# untrusted: an escaped value can no longer forge a clickable [text](url)
+# link, an image, inline code, raw HTML, a code-span breaker (``) or a
+# link-embedding ( ! ) construct in the report.
+#
+# Tokenized scan so escaping is *idempotent* (P1-a): a sequence that is
+# already an escape (backslash + one ASCII char) is copied verbatim, a bare
+# meta character gets one backslash.  A lone backslash followed by a
+# non-ASCII character (e.g. Chinese) is inert in CommonMark and stays as-is.
+_MD_ESCAPE_TOKENS = "`[]()!<>|"
+# Character class written literally (NOT via re.escape of the joined string:
+# that would smuggle escapes into the class and start escaping dots in URLs).
+_MD_TOKEN_RE = re.compile(r"\\([\x00-\x7F])|([`\[\]()!<>|*])")
 
 
 def escape_md(text: str) -> str:
-    """Backslash-escape Markdown meta characters in untrusted text."""
-    return _MD_ESCAPE_RE.sub(r"\\\1", str(text))
+    """Backslash-escape Markdown meta characters in untrusted text.
+
+    Idempotent: ``escape_md(escape_md(x)) == escape_md(x)`` — repeated
+    calls never double the backslashes (pinned by tests).
+    """
+
+    def _repl(m: re.Match[str]) -> str:
+        return m.group(0) if m.group(1) is not None else "\\" + m.group(2)
+
+    return _MD_TOKEN_RE.sub(_repl, str(text))
+
+
+def _inline(text: Any) -> str:
+    """escape_md + newline flattening for untrusted text on report lines."""
+    return escape_md(text).replace("\n", " ").replace("\r", " ")
 
 
 def _table(headers: list[str], rows: list[list[str]]) -> str:
@@ -238,9 +261,12 @@ def render_report(
     n = len(items)
 
     lines: list[str] = []
-    lines.append(f"# 闲鱼行情分析报告：{keyword}")
+    lines.append(f"# 闲鱼行情分析报告：{_inline(keyword)}")
     created = meta.get("created_at") or datetime.now().isoformat(timespec="seconds")
-    note = f"，备注：{meta['note']}" if meta.get("note") else ""
+    note = f"，备注：{_inline(meta['note'])}" if meta.get("note") else ""
+    # batch_id / pages / created_at: batch ids are always code-generated via
+    # slugify()+timestamp (parser whitelist guarantees digits in ids), so the
+    # code span around batch_id cannot be broken by crawled content.
     lines.append(
         f"> 批次 `{meta.get('batch_id', '-')}` · 抓取 {meta.get('pages', '-')} 页 · "
         f"共 {n} 条 · 时间 {created}{note}"
@@ -251,7 +277,7 @@ def render_report(
     if meta.get("max_price") is not None:
         filters.append(f"最高价 ≤ {fmt_price(meta['max_price'])}")
     if meta.get("location"):
-        filters.append(f"地区含 {meta['location']}")
+        filters.append(f"地区含 {_inline(meta['location'])}")
     if filters:
         lines.append(f"> 过滤条件：{'，'.join(filters)}")
     lines.append("")
@@ -352,7 +378,7 @@ def render_report(
     lines.append("## 4. 地区与时效")
     area_counter = Counter(it.area or "未知" for it in items)
     lines.append("地区分布 Top：" + " · ".join(
-        f"{a} {c}" for a, c in area_counter.most_common(10)
+        f"{_inline(a)} {c}" for a, c in area_counter.most_common(10)
     ))
     lines.append("")
     rec_counter = Counter(recency_bucket(it.publish_time) for it in items)

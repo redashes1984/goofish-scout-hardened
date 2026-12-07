@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from typing import Any
 
@@ -52,6 +53,10 @@ else:
 # else (item detail, chat, trade endpoints…) is refused at the client, so
 # "read-only search" is a code invariant, not a documentation convention.
 ALLOWED_APIS: frozenset[str] = frozenset({SEARCH_API})
+
+# API version goes into the request URL path f"/h5/{api}/{version}/": keep it
+# to digits and dots so it can never carry path traversal (P2).
+_VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 
 
 def _safe_cookie_domain(domain: str | None) -> str | None:
@@ -114,6 +119,13 @@ class MtopClient:
             # hand login cookies to a redirect target.  A 3xx is treated as
             # risk control and aborts the run.
             follow_redirects=False,
+            # P2, closing 部署红线 1 on the code side: without trust_env the
+            # client ignores HTTP(S)_PROXY / NO_PROXY / SSL_CERT_FILE env
+            # vars, so a hostile environment cannot relay (and inspect) our
+            # credentialed traffic through a "proxy".  Outbound targets stay
+            # exactly base_url (h5api.m.goofish.com); proxy enforcement at
+            # the network layer is ops' job, the code must not amplify it.
+            trust_env=False,
         )
 
     def close(self) -> None:
@@ -146,11 +158,15 @@ class MtopClient:
 
         Hardening (P1-3): only APIs in ALLOWED_APIS (read-only search) may be
         called; anything else raises PermissionError before any I/O.
+        P2: `version` must match ^[0-9.]+$ — it is interpolated into the URL
+        path, so dots-only is validated before any request is built.
         """
         if api not in ALLOWED_APIS:
             raise PermissionError(
                 f"接口 {api!r} 不在只读白名单内（允许：{sorted(ALLOWED_APIS)}）"
             )
+        if not _VERSION_RE.fullmatch(version):
+            raise XianyuError(f"非法接口版本号：{version!r}（仅允许数字与点）")
         data_str = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
         last_ret = ""
         for _ in range(max_token_retries + 1):
@@ -175,9 +191,15 @@ class MtopClient:
                 # Legitimate mtop search responses are always 200 JSON.  A
                 # redirect (with redirects disabled) is abnormal/risk-control
                 # behaviour: stop and let the upper layer treat it as punished.
+                # The attacker-controlled Location header is logged only as
+                # printable text truncated to 120 chars (P2): no ANSI/CR/LF
+                # escape into terminals, no megabyte echo.
+                loc = resp.headers.get("location", "?")
+                loc = "".join(ch for ch in loc if ch.isprintable())
+                if len(loc) > 120:
+                    loc = loc[:120] + "…"
                 raise RateLimitedError(
-                    f"接口返回重定向（HTTP {resp.status_code} → "
-                    f"{resp.headers.get('location', '?')}），按风控中断"
+                    f"接口返回重定向（HTTP {resp.status_code} → {loc}），按风控中断"
                 )
             try:
                 body = resp.json()
